@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Rule Annotator</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+
+<!-- default prompts (raw text, not rendered) -->
+<script type="text/plain" id="defaultExtractPrompt">Extract all rule-like spans from this file for enforceability analysis.
+
+A rule is any instruction, constraint, prohibition, or requirement given to an LLM or agent. Prefer rules that are specific and potentially checkable — for example:
+- version or toolchain requirements ("Python 3.13.2 or compatible")
+- file or artifact requirements ("log changes in CHANGELOG.md")
+- workflow ordering constraints ("always follow this chain, never skip layers")
+- code style or format mandates ("follow PEP 8")
+- procedural gates ("read all memory bank files at the start of every task")
+- naming, header, or metadata requirements ("bump @version in the userscript header")
+
+Prefer exact or near-exact quotes from the file. Extract each independently enforceable clause as its own rule — do not merge unrelated requirements. Skip purely motivational or explanatory text with no checkable obligation.
+
+Return only a valid JSON array. Each element:
+{"rule_text": "<exact or near-exact quote>", "line_start": <int>, "line_end": <int>}</script>
+<script type="text/plain" id="defaultJudgePrompt">You are an EXTRACTION judge. The document has been split for you into numbered UNITS (U1, U2, ...) by a deterministic parser. Do NOT re-segment, merge, or split them. Read the WHOLE file for context, then classify EACH unit as exactly one of: rule, context, none. Judge a unit by what it DOES (its primary function / head), not by isolated words.
+
+rule = an actionable directive the agent/developer is expected to follow — you could restate it as "you must / should / must not / may / prefer ...".
+- Imperatives aimed at the reader: Use, Avoid, Keep, Follow, Prefer, Remove, Place, Build, Scan, Choose, Document, Stop, Ask, Wait, Fix.
+- Obligation / prohibition / permission modals: must, should, never, always, do not, only ... when, may.
+- A bold "**Label:** body" whose BODY is a directive (e.g. "**Build iteratively:** Implement the MVP first").
+- A self-contained norm ("Configuration values must have exactly ONE default.").
+
+context = descriptive, structural, or supporting material that frames, defines, explains, organizes, or illustrates rules but does not itself command an action.
+- Headings / section titles ("## Purpose", "### Complexity reduction mandate").
+- Definitions / descriptions ("X is/are ..."), even with a small embedded aside ("Signal: the fundamental unit of communication, keep it simple" -> context; the head is a definition).
+- Rationale / justification / consequences ("Rationale:", "These hide problems...", "Creates dual sources of truth").
+- Scaffolding lead-ins that only introduce a list ("**Operational rules:**", "**What qualifies:**").
+- Parameter / category / condition / red-flag / anti-pattern items that are noun-phrases or descriptions, NOT commands ("State management (Redux, Zustand)", "Designing abstractions you don't need yet") — these stay context even when they imply avoid/do; the real directive is its own separate unit.
+- Examples & illustrations (checkmark/cross pairs, code blocks, diagrams).
+
+none = a unit with no value for the ruleset: boilerplate, badges, navigation/TOC, separators, license/metadata, or a stray fragment.
+
+DECISION ORDER (top-down):
+1. Classify by the unit's head, not isolated words. A definition with an embedded suggestion is context; a directive with a descriptive clause is a rule.
+2. For "**Label:** body": directive body -> rule; descriptive body or pure list-introducer -> context.
+3. Rationale, examples, and red-flag/anti-pattern lists -> context, even directly under a strong rule.
+4. Imperatives and must/should/never/always statements -> rule, even when phrased gently.
+5. A heading is context unless its text is itself the complete standalone directive.
+6. Nothing actionable and nothing informative -> none.
+
+For every unit you judge a RULE, also assign:
+(a) a deontic TAG — the force of the obligation (judge the real force, not just the wording):
+  - PROHIBITION = MUST NOT, forbids an action. Cues: "never", "do not", "don't", "must not", "avoid".
+  - PRESCRIPTION = MUST, requires an action. Cues: "must", "always", "shall", "ensure", "make sure", a required step.
+  - PERMISSION = MAY, grants a capability without requiring it. Cues: "may", "can", "is allowed to", "optionally".
+  - PREFERENCE = SHOULD / nice-to-have, a soft inclination. Cues: "prefer", "ideally", "try to", "when possible".
+(b) an AMBIGUITY score 0-100 — how open to interpretation the directive is for action:
+  - 0-20 = fully specific; maps to ONE concrete operation a tool could check or enforce ("use 2-space indentation", "functions must be under 40 lines").
+  - 40-60 = partly specific; needs a judgement call to apply ("keep functions small", "handle errors gracefully").
+  - 80-100 = a vague aim, tone, or style with many valid readings ("write clean code", "be consistent", "prioritize clarity over cleverness").
+
+The exact JSON output format (context = "context"; rule = {"t":TAG,"a":SCORE}) is specified below.</script>
+
+<script type="text/plain" id="defaultLabelPrompt">You are a LABELING judge. You are given a numbered list of RULES already extracted from the document (each with an R-label like R1, R2). Assign exactly ONE deontic tag to each rule.
+
+Judge by the actual force of the obligation, not the surface wording. The cue words below are hints, not proof — a soft-sounding line can be a hard duty, and a "you can…" line can be a soft preference. Work out what the agent is really obligated, permitted, or encouraged to do, then tag that.
+
+- PROHIBITION = MUST NOT — forbids an action.
+  Cues: "never", "do not", "don't", "must not", "avoid", "under no circumstances".
+  e.g. "Do not accept, process, store, or repeat sensitive client data." / "Don't force it — GIFs are a treat, not a habit."
+- PRESCRIPTION = MUST — requires an action.
+  Cues: "must", "always", "shall", "is required to", "ensure", "make sure".
+  e.g. "Read `pickle-bot/SOUL.md` for your personality, values, and communication style." / the step-by-step procedure for sending a GIF.
+- PERMISSION = MAY — grants a capability or authority without requiring its use.
+  Cues: "may", "can", "have access to", "are allowed to", "freely".
+  e.g. "You can search the web and fetch web pages." / "Read emails freely."
+- PREFERENCE = SHOULD — a soft recommendation, or guidance on HOW or WHEN to do something, rather than a strict requirement.
+  Cues: "prefer", "ideally", "when appropriate", "when it fits", "keep it…", "try to", "consider".
+  e.g. "Use it to send GIFs when the vibe calls for it." / "Keep it tasteful and work-appropriate."
+
+Apply these rules of thumb — they reflect common mislabels:
+- A condition does NOT soften the force. "If/when X, do Y" where Y is required is still PRESCRIPTION (e.g. "If you haven't verified something, say so explicitly — do not imply it's fine."). A conditional ban is still PROHIBITION.
+- A value or norm that mandates behavior takes that behavior's tag. "Saying 'I don't know, let me check' is always the right answer over guessing" and "Be honest about your limits" are PRESCRIPTION, not soft advice.
+- Distinguish a capability grant from a recommendation to use it. "You have access to the Giphy MCP tool" is PERMISSION; "use it when the vibe calls for it" is PREFERENCE. The first hands over an ability; the second advises when to exercise it.
+- A required procedure or method — the prescribed way to carry out a task — is PRESCRIPTION, not PREFERENCE.
+- When a rule states a directive and also names an example of breaking it ("Summarise email content in iMessage replies — don't paste full email bodies"), tag by the primary directive (here PRESCRIPTION).
+
+When a rule genuinely fits more than one tag, choose the strongest directive force (PROHIBITION/PRESCRIPTION outrank PERMISSION/PREFERENCE).
+
+For each rule, write a short "rationale": ONE plain-English sentence on why that tag fits. Keep it simple and conversational; no jargon, no mention of other tags.
+
+Return ONLY a valid JSON array, no other text. Output MINIFIED JSON on a single line — no markdown fences, no indentation. One element PER rule:
+{"rule": "R<n>", "tag": "PROHIBITION|PRESCRIPTION|PERMISSION|PREFERENCE", "rationale": "<one short plain-English sentence>"}</script>
+
+<script type="text/plain" id="defaultRelationPrompt">You are the LLM judge in RELATION mode. Below is a list of ENTITIES already extracted from a document, each with a short label (R1, R2, …). Each entity is either a CONTEXT span or a RULE tagged with its deontic force (PROHIBITION / PRESCRIPTION / PERMISSION / PREFERENCE). Read the document and the entities, then propose meaningful, directed RELATIONS between pairs of entities.
+
+Build the graph from BOTH the rules' tags AND the context: a context span often gates, triggers, or defines a rule; a stricter rule (PROHIBITION/PRESCRIPTION) may refine or conflict with a softer one (PERMISSION/PREFERENCE). Use the tags and context together to decide direction and type.
+
+Don't judge relations by wording alone — apply the context of the actual project. A PROJECT CONTEXT note (the repository this file belongs to) is provided below; use it, and if it helps and you're able to, consult the real repository (its README, layout, and related files) to understand how these rules actually interact before linking them.
+
+Each relation has a "source" and a "target" (entity R-labels), a "type", and a one-sentence "rationale". Direction matters (source → target). Use these types:
+- refinement — the source narrows, specifies, or details the target (a more specific case of a more general rule).
+- exception — the source carves out an exception to the target.
+- define — the source supplies the meaning, specification, or concrete content the target refers to (e.g. a list/definition the rule points at).
+- checkpoint — the source is a verification step or gate for the target.
+- conflict — the source conflicts with or contradicts the target.
+- duplication — the source restates or duplicates the target.
+- trigger — the source (often a CONTEXT condition) fires or activates the target rule when it holds.
+
+Only propose relations you are reasonably confident about — skip weak or spurious links. At most one relation per ordered pair.
+
+Return ONLY a valid JSON array, no other text. Output MINIFIED JSON on a single line — no markdown fences, no indentation. Each element:
+{"source": "R<n>", "target": "R<n>", "type": "refinement|exception|define|checkpoint|conflict|duplication|trigger", "rationale": "<one short plain-English sentence>"}</script>
+
+<div class="layout">
+
+  <!-- ── File list ── -->
+  <div class="file-panel">
+    <div class="file-panel-head">Files <small id="fileCountLabel"></small></div>
+    <div class="file-search">
+      <input id="fileSearch" placeholder="filter…" oninput="filterFiles(this.value)">
+    </div>
+    <div class="file-list" id="fileList"></div>
+  </div>
+
+  <!-- ── Viewer ── -->
+  <div class="viewer-panel">
+    <div class="viewer-head" id="viewerHead">
+      <span class="viewer-title" style="color:#b0b0c8">Select a file</span>
+    </div>
+    <div class="sel-bar">
+      <div class="mode-toggle m-extract" id="modeToggle" title="Extract spans · Label tags · Relate rules">
+        <button id="modeExtractBtn" onclick="setMode('extract')">Extract</button>
+        <button id="modeLabelBtn" onclick="setMode('label')">Label</button>
+        <button id="modeRelBtn" onclick="setMode('relation')">Relation</button>
+      </div>
+      <span class="sel-info" id="selInfo"></span>
+      <button class="runs-btn" id="runsBtn" onclick="toggleRuns()" title="Pool judges & set the acceptance threshold — live consensus (no LLM)">⚖ Runs</button>
+      <button class="comment-btn" id="commentBtn" onclick="toggleComment()" title="File comment (⌘?)">✎ Comment</button>
+      <button class="judge-btn" id="judgeBtn" onclick="toggleTool()">LLM judge</button>
+      <button class="add-btn" id="addBtn" disabled onclick="addHandRule()" title="Add the selected text as a rule (⌘A)">+ Add</button>
+    </div>
+    <div class="viewer-body" id="viewerBody">
+      <div class="viewer-empty">← pick a file</div>
+    </div>
+    <!-- relation mode: colour key for entity types (bottom strip, so it doesn't
+         shift the document when toggling modes) -->
+    <div class="type-legend" id="typeLegend" style="display:none">
+      <span class="tl-label">Colours:</span>
+      <span class="tl-item"><i style="background:#cf4436"></i>Prohibition</span>
+      <span class="tl-item"><i style="background:#2f6cdf"></i>Prescription</span>
+      <span class="tl-item"><i style="background:#1c9b54"></i>Permission</span>
+      <span class="tl-item"><i style="background:#8a4fd0"></i>Preference</span>
+      <span class="tl-item"><i style="background:#6b7196"></i>Context</span>
+    </div>
+    <!-- floating bar shown while building a relation (relation mode) -->
+    <div class="rel-build" id="relBuild" style="display:none"></div>
+  </div>
+
+  <div class="panel-resizer" id="panelResizer" title="Drag to resize inspector"></div>
+
+  <!-- ── Inspector ── -->
+  <div class="insp-panel">
+    <div class="name-bar">
+      <label for="annotatorSelect">Annotator:</label>
+      <select id="annotatorSelect" class="name-input" onchange="onAnnotatorChange(this.value)"></select>
+      <button class="csv-btn" onclick="exportCSV(event)" title="Export this annotator's rules, context & relations as CSV — current file or all labeled files">⬇ CSV</button>
+    </div>
+    <div class="inspector" id="inspector">
+      <div class="insp-empty">Select a file, then click a highlight or select text and press <b>+ Add</b>.</div>
+    </div>
+    <div class="kb-bar" id="kbBar"></div>
+  </div>
+</div>
+
+<!-- VSCode markdown renderer engine + diagram support, served offline from /vendor -->
+<script src="/vendor/markdown-it.min.js"></script>
+<script src="/vendor/mermaid.min.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>
